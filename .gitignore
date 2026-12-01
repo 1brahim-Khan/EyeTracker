@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+/calibration.json
+/live_metrics.json
+/live_test.csv
+/v2_calibration.json
+/v2_metrics.json
+/v2_personal_data.npz
+/v2_test.csv
