@@ -1,6 +1,6 @@
 # EyeTracker
 
-EyeTracker estimates where you're looking on the screen using a webcam. It runs locally, leaves the system cursor alone, and saves measurements without recording webcam images.
+EyeTracker estimates where you're looking on the screen using a webcam. It runs locally, leaves the system cursor alone, and can translate a deliberate blink into a left click. Webcam images stay on the device.
 
 ## Run on Windows
 
@@ -11,16 +11,21 @@ git clone https://github.com/1brahim-Khan/EyeTracker.git
 cd EyeTracker
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe live_test.py
+.\.venv\Scripts\python.exe eye_tracker.py
 ```
 
-Both model files are included. For the longer V2 test, run `.\.venv\Scripts\python.exe live_test_v2.py`. If the default webcam fails, close other camera apps, check Windows camera permissions, or add `--camera 1` to the command.
 
-## Controls and results
+Both model files are included. If the default webcam fails, close other camera apps, check Windows camera permissions, or add `--camera 1` to the command.
 
-- Wait for **Face detected**, press **Space**, and look at each yellow dot until it disappears. Press **Space** at each stage prompt. **Esc** exits.
-- The quick test uses 9 calibration targets and 12 test targets. V2 uses 25 calibration targets, 12 validation targets to select a calibration method, and 12 final test targets.
-- After testing, press **Space** for the preview. Red shows the raw estimate. Green shows the calibrated, smoothed estimate.
-- The scripts save calibration and metrics JSON files and a per-target CSV next to the scripts. V2 also saves derived face and eye features in `v2_personal_data.npz`. Later runs can overwrite these files. Git ignores all generated session files.
+## Live preview and blink click
 
-Reported errors measure the distance from each dot to the median gaze estimate while you look at it. Recalibrate after changing your webcam or screen position.
+- The preview starts as soon as your face is visible. It shows the smoothed output of the bundled gaze model and leaves the mouse pointer where it is.
+- Select **Calibrate eyes** or press **C**. Look straight ahead with your eyes open for about two seconds. This sets an open-eye baseline for blink detection.
+- Select **Enable clicking** or press **B**. Position the mouse pointer where you want to click, close both eyes for about half a second, then reopen them. This sends one left click at the pointer's current location, including over other Windows apps.
+- Press **B** in EyeTracker to disable clicking, **C** to recalibrate, or **Esc** to quit. Clicking starts off each time you launch the app.
+
+The preview uses the original model because it had the lowest final-test error in the supplied V2 session. The short setup calibrates blink detection only.
+
+## Benchmark scripts
+
+Run `.\.venv\Scripts\python.exe live_test.py` for the original 9-target calibration and 12-target test, or use `live_test_v2.py` for the longer comparison. Press **Space** at each prompt and **Esc** to quit. These scripts save calibration, metrics and test data locally. Git ignores the generated session files.
