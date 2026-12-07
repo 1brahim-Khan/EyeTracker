@@ -96,7 +96,7 @@ class Dashboard:
         self.screen.set_clip(clip)
 
     def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported,
-             camera_preview, cursor_enabled, face_status, speed):
+             camera_preview, cursor_enabled, face_status, speed, precision=False):
         self.screen.fill("#F5F3FA")
         self.panel((32, 36, 52, 52), color="#EAE2FF", border="#EAE2FF", radius=14)
         pygame.draw.ellipse(self.screen, ACCENT, (43, 54, 30, 16), 2)
@@ -120,7 +120,8 @@ class Dashboard:
         self.panel((632, 124, 336, 232))
         self.text("Cursor control", (648, 141), "heading")
         self.keycap("F8", 915, 146)
-        self.text("Gaze moves the system pointer.", (648, 176), color=MUTED)
+        self.text("Precision mode is on." if precision else "Gaze moves the system pointer.",
+                  (648, 176), color=ACCENT if precision else MUTED)
         self.text("Works while EyeTracker is minimized.", (648, 198), color=MUTED)
         label = "Release cursor" if cursor_enabled else "Take over cursor"
         self.button(self.takeover, label, supported, primary=not cursor_enabled)
@@ -153,7 +154,7 @@ class Dashboard:
 
         pygame.draw.line(self.screen, BORDER, (32, 559), (968, 559))
         x = 32
-        for key, label in (("F8", "Cursor"), ("F9", "Blink click"), ("C", "Calibrate"),
+        for key, label in (("F8", "Cursor"), ("F7", "Precision"), ("F9", "Blink click"), ("C", "Calibrate"),
                            ("F11", "Full screen"), ("Tab", "Minimize"), ("Esc", "Quit")):
             x = self.keycap(key, x, 575) + 8
             self.text(label, (x, 576), color=MUTED)

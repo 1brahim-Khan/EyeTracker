@@ -16,7 +16,7 @@ class FixationFilter:
         self.direction = None
         self.last_sample = None
 
-    def update(self, point, now):
+    def update(self, point, now, precision=False):
         if self.last_sample is not None and now - self.last_sample > 0.5:
             self.reset()
         self.last_sample = now
@@ -33,7 +33,7 @@ class FixationFilter:
 
         delta = center - self.anchor
         distance = np.linalg.norm(delta)
-        if distance < 0.037:
+        if distance < (0.019 if precision else 0.033):
             self.departed_at = None
             self.direction = None
             return self.anchor

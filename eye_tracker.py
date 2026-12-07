@@ -33,7 +33,7 @@ def run(camera):
         num_faces=1,
     )
     click = make_left_click() if sys.platform == "win32" else None
-    shortcuts, move_to = desktop_controls() if click else (lambda: (False, False), None)
+    shortcuts, move_to, reset_precision = desktop_controls() if click else (lambda: (False, False, False), None, lambda: None)
     backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
     cap = cv2.VideoCapture(camera, backend)
     if not cap.isOpened() and backend != cv2.CAP_ANY:
@@ -49,17 +49,18 @@ def run(camera):
         dashboard = Dashboard(pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN))
         clock = pygame.time.Clock()
         with vision.FaceLandmarker.create_from_options(options) as detector:
-            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to)
+            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision)
     finally:
         cap.release()
         pygame.quit()
 
 
-def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to):
+def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision):
     baseline = blink = calibration = smooth = last_open = None
     samples = []
     click_count = 0
     cursor_enabled = False
+    precision = False
     fixation = FixationFilter()
     speed = 0.5
     dragging_speed = False
@@ -70,7 +71,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
     message = ("Calibrate once to set your", "open-eye baseline.") if click else ("Blink click requires Windows.",)
 
     while True:
-        toggle_cursor, toggle_blink = shortcuts()
+        toggle_cursor, toggle_blink, toggle_precision = shortcuts()
         for event in pygame.event.get():
             key = event.key if event.type == pygame.KEYDOWN else None
             if event.type == pygame.QUIT or key == pygame.K_ESCAPE:
@@ -120,7 +121,13 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
         if toggle_cursor and move_to is not None:
             cursor_enabled = not cursor_enabled
             last_motion = None
+            precision = False
+            reset_precision()
             fixation.reset()
+        if toggle_precision and cursor_enabled:
+            precision = not precision
+            reset_precision()
+            last_motion = None
         if calibration is None and toggle_blink and baseline is not None:
             blink = BlinkDetector(baseline) if blink is None else None
             message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
@@ -179,12 +186,12 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
                 # Keep the pointer still while blinking, including the click frame.
-                target = fixation.update(point, now) if cursor_enabled and calibration is None else None
+                target = fixation.update(point, now, precision) if cursor_enabled and calibration is None else None
                 if target is not None and not clicked and not dragging_speed:
                     dt = 1 / 30 if last_motion is None else min(now - last_motion, 0.07)
                     last_motion = now
                     response = 1 - math.exp(-dt / (0.38 * (0.07 / 0.38) ** speed))
-                    if not move_to(target, response):
+                    if not move_to(target, response, precision):
                         cursor_enabled = False
                         message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
@@ -194,7 +201,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
         preview = rgb if calibration is not None or apertures is None else None
         if not minimized:
             dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
-                           message, click_count, click is not None, preview, cursor_enabled, face_status, speed)
+                           message, click_count, click is not None, preview, cursor_enabled, face_status, speed, precision)
         clock.tick(30)
 
 
