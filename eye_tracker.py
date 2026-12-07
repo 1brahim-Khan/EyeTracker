@@ -15,116 +15,13 @@ import pygame
 import torch
 
 from blink_click import BlinkDetector, make_left_click
+from dashboard import Dashboard, SIZE
 from fixation import FixationFilter
 from gaze_features import extract_features, eye_apertures
 from windows_control import desktop_controls
 from live_test import load_model
 
 ROOT = Path(__file__).resolve().parent
-SIZE = (920, 560)
-INK = "#F2F6FF"
-MUTED = "#A2ACC2"
-MINT = "#79F2CC"
-PANEL = "#141C2E"
-BORDER = "#2A3750"
-
-
-class Dashboard:
-    def __init__(self, screen):
-        self.screen = screen
-        self.fonts = {
-            "title": pygame.font.SysFont("segoeui", 37, bold=True),
-            "heading": pygame.font.SysFont("segoeui", 23, bold=True),
-            "body": pygame.font.SysFont("segoeui", 17),
-            "small": pygame.font.SysFont("segoeui", 14, bold=True),
-        }
-        self.calibrate = pygame.Rect(625, 368, 239, 42)
-        self.takeover = pygame.Rect(58, 435, 180, 38)
-        self.speed_slider = pygame.Rect(262, 446, 294, 28)
-        self.toggle = pygame.Rect(625, 420, 239, 42)
-
-    def text(self, content, position, style="body", color=INK):
-        self.screen.blit(self.fonts[style].render(content, True, color), position)
-
-    def panel(self, rect, color=PANEL, border=BORDER, radius=16):
-        pygame.draw.rect(self.screen, color, rect, border_radius=radius)
-        pygame.draw.rect(self.screen, border, rect, width=1, border_radius=radius)
-
-    def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported, camera_preview, cursor_enabled, face_status, speed):
-        self.screen.fill("#0B1120")
-        pygame.draw.circle(self.screen, MINT, (50, 61), 13, 2)
-        pygame.draw.circle(self.screen, MINT, (50, 61), 4)
-        self.text("EyeTracker", (76, 33), "title")
-        self.text("Live gaze preview and blink controls", (77, 82), color=MUTED)
-
-        self.panel((708, 48, 172, 32), radius=16)
-        status_color = MINT if tracked else "#FFC58A"
-        pygame.draw.circle(self.screen, status_color, (724, 64), 4)
-        self.text(face_status, (737, 54), "small", status_color)
-
-        self.panel((36, 126, 554, 372))
-        self.text("Camera preview" if camera_preview is not None else "Gaze preview", (58, 145), "heading")
-        description = "Center your face and keep both eyes visible" if camera_preview is not None else "Smoothed estimate across the primary screen"
-        self.text(description, (58, 177), color=MUTED)
-        plane = pygame.Rect(58, 214, 510, 201)
-        self.panel(plane, color="#0D1424", radius=9)
-        for fraction in (.25, .5, .75):
-            x = plane.left + round(plane.width * fraction)
-            y = plane.top + round(plane.height * fraction)
-            pygame.draw.line(self.screen, BORDER, (x, plane.top + 7), (x, plane.bottom - 8))
-            pygame.draw.line(self.screen, BORDER, (plane.left + 7, y), (plane.right - 8, y))
-        if camera_preview is not None:
-            height, width = camera_preview.shape[:2]
-            scale = min((plane.width - 10) / width, (plane.height - 10) / height)
-            preview = cv2.resize(camera_preview, (round(width * scale), round(height * scale)))
-            surface = pygame.surfarray.make_surface(preview[:, ::-1].swapaxes(0, 1))
-            self.screen.blit(surface, surface.get_rect(center=plane.center))
-        if point is not None and camera_preview is None:
-            area = plane.inflate(-24, -24)
-            xy = (area.x + round(point[0] * area.width), area.y + round(point[1] * area.height))
-            pygame.draw.circle(self.screen, "#244B50", xy, 16)
-            pygame.draw.circle(self.screen, MINT, xy, 11, 2)
-            pygame.draw.circle(self.screen, MINT, xy, 4)
-
-        cursor_label = "Release cursor  [F8]" if cursor_enabled else "Take over cursor  [F8]"
-        self.button(self.takeover, cursor_label, supported, cursor_enabled)
-        self.text(f"Cursor speed   {round(100 * speed)}%", (262, 425), "small", MUTED)
-        slider = self.speed_slider
-        mid = slider.centery
-        knob = slider.left + round(slider.width * speed)
-        pygame.draw.line(self.screen, BORDER, (slider.left, mid), (slider.right, mid), 5)
-        pygame.draw.line(self.screen, MINT, (slider.left, mid), (knob, mid), 5)
-        pygame.draw.circle(self.screen, MINT, (knob, mid), 7)
-
-        self.panel((608, 126, 272, 372))
-        self.text("Blink click", (625, 145), "heading")
-        status = "Enabled" if armed else "Off"
-        self.text(f"{status}  /  {click_count} clicks", (625, 178), "small", MINT if armed else MUTED)
-        self.text("A deliberate blink left-clicks at", (625, 218), color=MUTED)
-        self.text("the current mouse position.", (625, 241), color=MUTED)
-        for i, line in enumerate(message):
-            self.text(line, (625, 284 + i * 22))
-        if progress is not None:
-            pygame.draw.rect(self.screen, BORDER, (625, 342, 239, 5), border_radius=3)
-            pygame.draw.rect(self.screen, MINT, (625, 342, round(239 * progress), 5), border_radius=3)
-        label = "Recalibrate  [C]" if baseline is not None else "Calibrate eyes  [C]"
-        self.button(self.calibrate, label, supported and progress is None and not armed)
-        label = "Press B to disable" if armed else "Enable clicking  [B]"
-        self.button(self.toggle, label, supported and baseline is not None and progress is None, armed)
-        cursor = "on" if cursor_enabled else "off"
-        self.text(f"F8  Cursor {cursor}     F9  Blink click     F11  Full screen     Tab  Minimize     Esc  Quit",
-                  (37, 518), "small", MUTED)
-        pygame.display.flip()
-
-    def button(self, rect, label, enabled, active=False):
-        hovered = enabled and not active and rect.collidepoint(pygame.mouse.get_pos())
-        color = "#A5F9DF" if hovered and not active else MINT
-        if not enabled or active:
-            color = "#24334B" if hovered else "#1D293F"
-        self.panel(rect, color=color, border=color, radius=8)
-        ink = "#0B2025" if enabled and not active else INK if enabled else MUTED
-        surface = self.fonts["small"].render(label, True, ink)
-        self.screen.blit(surface, surface.get_rect(center=rect.center))
 
 
 def run(camera):
