@@ -15,6 +15,7 @@ import pygame
 import torch
 
 from blink_click import BlinkDetector, make_left_click
+from fixation import FixationFilter
 from gaze_features import extract_features, eye_apertures
 from windows_control import desktop_controls
 from live_test import load_model
@@ -162,6 +163,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
     samples = []
     click_count = 0
     cursor_enabled = False
+    fixation = FixationFilter()
     speed = 0.5
     dragging_speed = False
     last_motion = None
@@ -221,6 +223,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
         if toggle_cursor and move_to is not None:
             cursor_enabled = not cursor_enabled
             last_motion = None
+            fixation.reset()
         if calibration is None and toggle_blink and baseline is not None:
             blink = BlinkDetector(baseline) if blink is None else None
             message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
@@ -279,11 +282,12 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
                 # Keep the pointer still while blinking, including the click frame.
-                if cursor_enabled and calibration is None and not clicked and not dragging_speed:
+                target = fixation.update(point, now) if cursor_enabled and calibration is None else None
+                if target is not None and not clicked and not dragging_speed:
                     dt = 1 / 30 if last_motion is None else min(now - last_motion, 0.07)
                     last_motion = now
                     response = 1 - math.exp(-dt / (0.38 * (0.07 / 0.38) ** speed))
-                    if not move_to(smooth, response):
+                    if not move_to(target, response):
                         cursor_enabled = False
                         message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
