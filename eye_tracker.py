@@ -150,6 +150,8 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
     samples = []
     click_count = 0
     cursor_enabled = False
+    fullscreen = True
+    minimized = False
     first_sample = None
     message = ("Calibrate once to set your", "open-eye baseline.") if click else ("Blink click requires Windows.",)
 
@@ -159,13 +161,19 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             key = event.key if event.type == pygame.KEYDOWN else None
             if event.type == pygame.QUIT or key == pygame.K_ESCAPE:
                 return
+            if event.type == pygame.WINDOWMINIMIZED:
+                minimized = True
+            elif event.type == pygame.WINDOWRESTORED:
+                minimized = False
             if key == pygame.K_F11:
-                pygame.display.toggle_fullscreen()
+                fullscreen = not fullscreen
+                flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else 0)
+                dashboard.screen = pygame.display.set_mode(SIZE, flags)
             if key == pygame.K_TAB:
-                # Restore the desktop before minimizing a fullscreen window.
-                if pygame.display.get_surface().get_flags() & pygame.FULLSCREEN:
-                    pygame.display.toggle_fullscreen()
-                pygame.display.iconify()
+                if fullscreen:
+                    dashboard.screen = pygame.display.set_mode(SIZE, pygame.SCALED)
+                    fullscreen = False
+                minimized = pygame.display.iconify()
             button = event.pos if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 else None
             # A click emitted by this app must not activate its own controls.
             if blink is not None:
@@ -174,7 +182,6 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 button is not None and dashboard.calibrate.collidepoint(button)
             )):
                 blink = None
-                cursor_enabled = False
                 first_sample = None
                 calibration = time.monotonic()
                 samples.clear()
@@ -184,12 +191,11 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             )):
                 toggle_blink = True
 
-        if calibration is None:
-            if toggle_cursor and move_to is not None:
-                cursor_enabled = not cursor_enabled
-            if toggle_blink and baseline is not None:
-                blink = BlinkDetector(baseline) if blink is None else None
-                message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
+        if toggle_cursor and move_to is not None:
+            cursor_enabled = not cursor_enabled
+        if calibration is None and toggle_blink and baseline is not None:
+            blink = BlinkDetector(baseline) if blink is None else None
+            message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
 
         ok, frame = cap.read()
         features = apertures = rgb = None
@@ -230,8 +236,9 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             else:
                 click_count += 1
 
-        threshold = baseline * 0.65 if baseline is not None else 0.06
-        eyes_open = apertures is not None and bool(np.all(apertures > threshold))
+        eyes_open = apertures is not None and (
+            baseline is None or bool(np.all(apertures > baseline * 0.65))
+        )
         if features is not None and eyes_open:
             with torch.inference_mode():
                 inputs = torch.from_numpy(((features - mean) / scale).astype(np.float32))[None]
@@ -244,15 +251,17 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
                 # Keep the pointer still while blinking, including the click frame.
-                if cursor_enabled and not clicked and not move_to(smooth):
+                if cursor_enabled and calibration is None and not clicked and not move_to(smooth):
                     cursor_enabled = False
+                    message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
             smooth = None
 
         face_status = "Eyes detected" if apertures is not None else "Looking for eyes" if face else "No face detected" if ok else "No camera frame"
         preview = rgb if calibration is not None or apertures is None else None
-        dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
-                       message, click_count, click is not None, preview, cursor_enabled, face_status)
+        if not minimized:
+            dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
+                           message, click_count, click is not None, preview, cursor_enabled, face_status)
         clock.tick(30)
 
 
