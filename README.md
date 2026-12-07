@@ -1,6 +1,6 @@
 # EyeTracker
 
-EyeTracker estimates where you're looking on the screen using a webcam. It runs locally, leaves the system cursor alone, and can translate a deliberate blink into a left click. Webcam images stay on the device.
+EyeTracker estimates where you're looking on the screen using a webcam. It runs locally, can move the Windows pointer with your gaze and translate a deliberate blink into a left click. Webcam images stay on the device.
 
 ## Run on Windows
 
@@ -17,14 +17,13 @@ py -3.12 -m venv .venv
 
 Both model files are included. If the default webcam fails, close other camera apps, check Windows camera permissions, or add `--camera 1` to the command.
 
-## Live preview and blink click
+## Full-screen and background controls
 
-- The preview starts as soon as your face is visible. It shows the smoothed output of the bundled gaze model and leaves the mouse pointer where it is.
-- Select **Calibrate eyes** or press **C**. Look straight ahead with your eyes open for about two seconds. This sets an open-eye baseline for blink detection.
-- Select **Enable clicking** or press **B**. Position the mouse pointer where you want to click, close both eyes for about half a second, then reopen them. This sends one left click at the pointer's current location, including over other Windows apps.
-- Press **B** in EyeTracker to disable clicking, **C** to recalibrate, or **Esc** to quit. Clicking starts off each time you launch the app.
-
-The preview uses the original model because it had the lowest final-test error in the supplied V2 session. The short setup calibrates blink detection only.
+- EyeTracker opens full screen. Press **F11** to switch window modes, **Tab** inside EyeTracker to minimize and use other apps, or **Esc** inside EyeTracker to quit.
+- Press **F8** anywhere to toggle gaze movement of the real pointer on the primary monitor. Movement starts off and pauses when tracking is lost. Use **F8** to regain manual pointer control.
+- Select **Calibrate eyes** or press **C** inside EyeTracker. Center your face in the mirrored preview and keep both eyes open. Setup takes about two seconds once enough usable eye samples arrive and times out after 15 seconds.
+- Once calibrated, press **F9** from any Windows app to toggle blink clicking. Close both eyes for about half a second, then reopen them to left-click at the current pointer location. Clicking starts off.
+- The live estimate uses the original gaze model with smoothing. The short setup calibrates blink detection only.
 
 ## Benchmark scripts
 

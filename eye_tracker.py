@@ -15,7 +15,8 @@ import pygame
 import torch
 
 from blink_click import BlinkDetector, make_left_click
-from gaze_features import extract_features
+from gaze_features import extract_features, eye_apertures
+from windows_control import desktop_controls
 from live_test import load_model
 
 ROOT = Path(__file__).resolve().parent
@@ -46,7 +47,7 @@ class Dashboard:
         pygame.draw.rect(self.screen, color, rect, border_radius=radius)
         pygame.draw.rect(self.screen, border, rect, width=1, border_radius=radius)
 
-    def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported):
+    def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported, camera_preview, cursor_enabled, face_status):
         self.screen.fill("#0B1120")
         pygame.draw.circle(self.screen, MINT, (50, 61), 13, 2)
         pygame.draw.circle(self.screen, MINT, (50, 61), 4)
@@ -56,11 +57,12 @@ class Dashboard:
         self.panel((708, 48, 172, 32), radius=16)
         status_color = MINT if tracked else "#FFC58A"
         pygame.draw.circle(self.screen, status_color, (724, 64), 4)
-        self.text("Face detected" if tracked else "Waiting for face", (737, 54), "small", status_color)
+        self.text(face_status, (737, 54), "small", status_color)
 
         self.panel((36, 126, 554, 372))
-        self.text("Gaze preview", (58, 145), "heading")
-        self.text("Smoothed estimate across the screen", (58, 177), color=MUTED)
+        self.text("Camera preview" if camera_preview is not None else "Gaze preview", (58, 145), "heading")
+        description = "Center your face and keep both eyes visible" if camera_preview is not None else "Smoothed estimate across the primary screen"
+        self.text(description, (58, 177), color=MUTED)
         plane = pygame.Rect(58, 214, 510, 257)
         self.panel(plane, color="#0D1424", radius=9)
         for fraction in (.25, .5, .75):
@@ -68,7 +70,13 @@ class Dashboard:
             y = plane.top + round(plane.height * fraction)
             pygame.draw.line(self.screen, BORDER, (x, plane.top + 7), (x, plane.bottom - 8))
             pygame.draw.line(self.screen, BORDER, (plane.left + 7, y), (plane.right - 8, y))
-        if point is not None:
+        if camera_preview is not None:
+            height, width = camera_preview.shape[:2]
+            scale = min((plane.width - 10) / width, (plane.height - 10) / height)
+            preview = cv2.resize(camera_preview, (round(width * scale), round(height * scale)))
+            surface = pygame.surfarray.make_surface(preview[:, ::-1].swapaxes(0, 1))
+            self.screen.blit(surface, surface.get_rect(center=plane.center))
+        if point is not None and camera_preview is None:
             area = plane.inflate(-24, -24)
             xy = (area.x + round(point[0] * area.width), area.y + round(point[1] * area.height))
             pygame.draw.circle(self.screen, "#244B50", xy, 16)
@@ -90,7 +98,9 @@ class Dashboard:
         self.button(self.calibrate, label, supported and progress is None and not armed)
         label = "Press B to disable" if armed else "Enable clicking  [B]"
         self.button(self.toggle, label, supported and baseline is not None and progress is None, armed)
-        self.text("Esc  Quit", (37, 518), "small", MUTED)
+        cursor = "on" if cursor_enabled else "off"
+        self.text(f"F8  Cursor {cursor}     F9  Blink click     F11  Full screen     Tab  Minimize     Esc  Quit",
+                  (37, 518), "small", MUTED)
         pygame.display.flip()
 
     def button(self, rect, label, enabled, active=False):
@@ -113,7 +123,12 @@ def run(camera):
         num_faces=1,
     )
     click = make_left_click() if sys.platform == "win32" else None
-    cap = cv2.VideoCapture(camera)
+    shortcuts, move_to = desktop_controls() if click else (lambda: (False, False), None)
+    backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+    cap = cv2.VideoCapture(camera, backend)
+    if not cap.isOpened() and backend != cv2.CAP_ANY:
+        cap.release()
+        cap = cv2.VideoCapture(camera)
     try:
         if not cap.isOpened():
             raise RuntimeError("Webcam unavailable. Close other camera apps or try --camera 1.")
@@ -121,26 +136,36 @@ def run(camera):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         pygame.init()
         pygame.display.set_caption("EyeTracker")
-        dashboard = Dashboard(pygame.display.set_mode(SIZE, pygame.SCALED))
+        dashboard = Dashboard(pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN))
         clock = pygame.time.Clock()
         with vision.FaceLandmarker.create_from_options(options) as detector:
-            track(cap, detector, model, mean, scale, click, dashboard, clock)
+            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to)
     finally:
         cap.release()
         pygame.quit()
 
 
-def track(cap, detector, model, mean, scale, click, dashboard, clock):
+def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to):
     baseline = blink = calibration = smooth = last_open = None
     samples = []
     click_count = 0
+    cursor_enabled = False
+    first_sample = None
     message = ("Calibrate once to set your", "open-eye baseline.") if click else ("Blink click requires Windows.",)
 
     while True:
+        toggle_cursor, toggle_blink = shortcuts()
         for event in pygame.event.get():
             key = event.key if event.type == pygame.KEYDOWN else None
             if event.type == pygame.QUIT or key == pygame.K_ESCAPE:
                 return
+            if key == pygame.K_F11:
+                pygame.display.toggle_fullscreen()
+            if key == pygame.K_TAB:
+                # Restore the desktop before minimizing a fullscreen window.
+                if pygame.display.get_surface().get_flags() & pygame.FULLSCREEN:
+                    pygame.display.toggle_fullscreen()
+                pygame.display.iconify()
             button = event.pos if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 else None
             # A click emitted by this app must not activate its own controls.
             if blink is not None:
@@ -149,39 +174,54 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock):
                 button is not None and dashboard.calibrate.collidepoint(button)
             )):
                 blink = None
+                cursor_enabled = False
+                first_sample = None
                 calibration = time.monotonic()
                 samples.clear()
                 message = ("Look straight ahead naturally", "and keep your eyes open.")
             if baseline is not None and calibration is None and (key == pygame.K_b or (
                 button is not None and dashboard.toggle.collidepoint(button)
             )):
+                toggle_blink = True
+
+        if calibration is None:
+            if toggle_cursor and move_to is not None:
+                cursor_enabled = not cursor_enabled
+            if toggle_blink and baseline is not None:
                 blink = BlinkDetector(baseline) if blink is None else None
                 message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
 
         ok, frame = cap.read()
-        features = None
+        features = apertures = rgb = None
+        face = False
         if ok:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             result = detector.detect(image)
+            face = bool(result.face_landmarks)
             features = extract_features(result, rgb.shape[1], rgb.shape[0])
+            apertures = features[[2, 7]] if features is not None else eye_apertures(
+                result.face_landmarks, rgb.shape[1], rgb.shape[0]
+            )
         now = time.monotonic()
-        apertures = features[[2, 7]] if features is not None else None
         progress = None
         if calibration is not None:
-            elapsed = now - calibration
-            progress = min(elapsed / 2, 1)
-            if apertures is not None and min(apertures) > 0.06:
+            if apertures is not None and min(apertures) > 0:
+                if first_sample is None:
+                    first_sample = now
                 samples.append(apertures)
-            if elapsed >= 2:
-                if len(samples) >= 12:
-                    baseline = np.median(samples, axis=0)
-                    message = ("Ready. Enable clicking below.",)
-                else:
-                    message = ("Eyes not visible long enough.", "Face the camera and retry.")
+            elapsed = now - first_sample if first_sample is not None else 0
+            progress = min(elapsed / 2, len(samples) / 12, 1)
+            if progress >= 1:
+                baseline = np.quantile(samples, 0.65, axis=0)
+                message = ("Ready. Enable clicking below.",)
+                calibration = progress = None
+            elif now - calibration >= 15:
+                message = ("Too few usable eye samples.", "Check the camera and retry.")
                 calibration = progress = None
 
-        if blink is not None and blink.update(apertures, now):
+        clicked = blink is not None and blink.update(apertures, now)
+        if clicked:
             try:
                 click()
             except OSError:
@@ -191,7 +231,8 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock):
                 click_count += 1
 
         threshold = baseline * 0.65 if baseline is not None else 0.06
-        if apertures is not None and np.all(apertures > threshold):
+        eyes_open = apertures is not None and bool(np.all(apertures > threshold))
+        if features is not None and eyes_open:
             with torch.inference_mode():
                 inputs = torch.from_numpy(((features - mean) / scale).astype(np.float32))[None]
                 point = model(inputs).numpy()[0]
@@ -202,11 +243,16 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock):
                     tau = 0.14 if np.linalg.norm(point - smooth) < 0.12 else 0.07
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
+                # Keep the pointer still while blinking, including the click frame.
+                if cursor_enabled and not clicked and not move_to(smooth):
+                    cursor_enabled = False
         elif last_open is not None and now - last_open > 0.3:
             smooth = None
 
-        dashboard.draw(features is not None, smooth, baseline, progress, blink is not None,
-                       message, click_count, click is not None)
+        face_status = "Eyes detected" if apertures is not None else "Looking for eyes" if face else "No face detected" if ok else "No camera frame"
+        preview = rgb if calibration is not None or apertures is None else None
+        dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
+                       message, click_count, click is not None, preview, cursor_enabled, face_status)
         clock.tick(30)
 
 
