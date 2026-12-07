@@ -20,7 +20,8 @@ Both model files are included. If the default webcam fails, close other camera a
 ## Full-screen and background controls
 
 - EyeTracker opens full screen. Press **F11** to switch window modes, **Tab** inside EyeTracker to minimize and use other apps, or **Esc** inside EyeTracker to quit.
-- Press **F8** anywhere to toggle gaze movement of the real pointer on the primary monitor. Movement starts off and pauses when tracking is lost. Use **F8** to regain manual pointer control.
+- Select **Take over cursor** or press **F8** anywhere to steer the real pointer with your gaze on the primary monitor, even while EyeTracker is minimized. Use **F8** again to regain manual control. Movement starts off and pauses when tracking is lost.
+- Adjust the **Cursor speed** slider to make the pointer follow your eyes more slowly or quickly. The setting stays active while minimized. With EyeTracker focused, you can also use **-** and **=** to adjust it.
 - Select **Calibrate eyes** or press **C** inside EyeTracker. Center your face in the mirrored preview and keep both eyes open. Setup takes about two seconds once enough usable eye samples arrive and times out after 15 seconds.
 - Once calibrated, press **F9** from any Windows app to toggle blink clicking. Close both eyes for about half a second, then reopen them to left-click at the current pointer location. Clicking starts off.
 - The live estimate uses the original gaze model with smoothing. The short setup calibrates blink detection only.

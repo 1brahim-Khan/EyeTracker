@@ -12,6 +12,9 @@ def desktop_controls():
     move = user32.SetCursorPos
     move.argtypes = [ctypes.c_int, ctypes.c_int]
     move.restype = wintypes.BOOL
+    get_position = user32.GetCursorPos
+    get_position.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    get_position.restype = wintypes.BOOL
     # Match physical display coordinates on Windows displays using scaling.
     user32.SetProcessDPIAware()
     width = user32.GetSystemMetrics(0)
@@ -25,7 +28,13 @@ def desktop_controls():
         down.update(held)
         return 0x77 in pressed, 0x78 in pressed
 
-    def move_to(point):
-        return bool(move(round(point[0] * (width - 1)), round(point[1] * (height - 1))))
+    def move_to(point, response):
+        position = wintypes.POINT()
+        if not get_position(ctypes.byref(position)):
+            return False
+        target_x, target_y = point * (width - 1, height - 1)
+        dx = target_x - position.x
+        dy = target_y - position.y
+        return bool(move(round(position.x + dx * response), round(position.y + dy * response)))
 
     return shortcuts, move_to

@@ -38,6 +38,8 @@ class Dashboard:
             "small": pygame.font.SysFont("segoeui", 14, bold=True),
         }
         self.calibrate = pygame.Rect(625, 368, 239, 42)
+        self.takeover = pygame.Rect(58, 435, 180, 38)
+        self.speed_slider = pygame.Rect(262, 446, 294, 28)
         self.toggle = pygame.Rect(625, 420, 239, 42)
 
     def text(self, content, position, style="body", color=INK):
@@ -47,7 +49,7 @@ class Dashboard:
         pygame.draw.rect(self.screen, color, rect, border_radius=radius)
         pygame.draw.rect(self.screen, border, rect, width=1, border_radius=radius)
 
-    def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported, camera_preview, cursor_enabled, face_status):
+    def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported, camera_preview, cursor_enabled, face_status, speed):
         self.screen.fill("#0B1120")
         pygame.draw.circle(self.screen, MINT, (50, 61), 13, 2)
         pygame.draw.circle(self.screen, MINT, (50, 61), 4)
@@ -63,7 +65,7 @@ class Dashboard:
         self.text("Camera preview" if camera_preview is not None else "Gaze preview", (58, 145), "heading")
         description = "Center your face and keep both eyes visible" if camera_preview is not None else "Smoothed estimate across the primary screen"
         self.text(description, (58, 177), color=MUTED)
-        plane = pygame.Rect(58, 214, 510, 257)
+        plane = pygame.Rect(58, 214, 510, 201)
         self.panel(plane, color="#0D1424", radius=9)
         for fraction in (.25, .5, .75):
             x = plane.left + round(plane.width * fraction)
@@ -82,6 +84,16 @@ class Dashboard:
             pygame.draw.circle(self.screen, "#244B50", xy, 16)
             pygame.draw.circle(self.screen, MINT, xy, 11, 2)
             pygame.draw.circle(self.screen, MINT, xy, 4)
+
+        cursor_label = "Release cursor  [F8]" if cursor_enabled else "Take over cursor  [F8]"
+        self.button(self.takeover, cursor_label, supported, cursor_enabled)
+        self.text(f"Cursor speed   {round(100 * speed)}%", (262, 425), "small", MUTED)
+        slider = self.speed_slider
+        mid = slider.centery
+        knob = slider.left + round(slider.width * speed)
+        pygame.draw.line(self.screen, BORDER, (slider.left, mid), (slider.right, mid), 5)
+        pygame.draw.line(self.screen, MINT, (slider.left, mid), (knob, mid), 5)
+        pygame.draw.circle(self.screen, MINT, (knob, mid), 7)
 
         self.panel((608, 126, 272, 372))
         self.text("Blink click", (625, 145), "heading")
@@ -150,6 +162,9 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
     samples = []
     click_count = 0
     cursor_enabled = False
+    speed = 0.5
+    dragging_speed = False
+    last_motion = None
     fullscreen = True
     minimized = False
     first_sample = None
@@ -163,6 +178,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 return
             if event.type == pygame.WINDOWMINIMIZED:
                 minimized = True
+                dragging_speed = False
             elif event.type == pygame.WINDOWRESTORED:
                 minimized = False
             if key == pygame.K_F11:
@@ -178,6 +194,17 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             # A click emitted by this app must not activate its own controls.
             if blink is not None:
                 button = None
+            if button is not None and dashboard.takeover.collidepoint(button):
+                toggle_cursor = True
+            if button is not None and dashboard.speed_slider.inflate(12, 0).collidepoint(button):
+                dragging_speed = True
+            if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                dragging_speed = False
+            if dragging_speed and event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION):
+                slider = dashboard.speed_slider
+                speed = min(1.0, max(0.0, (event.pos[0] - slider.left) / slider.width))
+            if key in (pygame.K_MINUS, pygame.K_EQUALS):
+                speed = min(1.0, max(0.0, speed + (0.05 if key == pygame.K_EQUALS else -0.05)))
             if click and calibration is None and (key == pygame.K_c or (
                 button is not None and dashboard.calibrate.collidepoint(button)
             )):
@@ -193,6 +220,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
 
         if toggle_cursor and move_to is not None:
             cursor_enabled = not cursor_enabled
+            last_motion = None
         if calibration is None and toggle_blink and baseline is not None:
             blink = BlinkDetector(baseline) if blink is None else None
             message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
@@ -251,9 +279,13 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
                 # Keep the pointer still while blinking, including the click frame.
-                if cursor_enabled and calibration is None and not clicked and not move_to(smooth):
-                    cursor_enabled = False
-                    message = ("Windows blocked pointer movement.", "Press F8 to retry.")
+                if cursor_enabled and calibration is None and not clicked and not dragging_speed:
+                    dt = 1 / 30 if last_motion is None else min(now - last_motion, 0.07)
+                    last_motion = now
+                    response = 1 - math.exp(-dt / (0.38 * (0.07 / 0.38) ** speed))
+                    if not move_to(smooth, response):
+                        cursor_enabled = False
+                        message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
             smooth = None
 
@@ -261,7 +293,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
         preview = rgb if calibration is not None or apertures is None else None
         if not minimized:
             dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
-                           message, click_count, click is not None, preview, cursor_enabled, face_status)
+                           message, click_count, click is not None, preview, cursor_enabled, face_status, speed)
         clock.tick(30)
 
 
