@@ -17,6 +17,7 @@ import torch
 from blink_click import BlinkDetector, make_left_click
 from dashboard import Dashboard, SIZE
 from fixation import FixationFilter
+from gaze_range import RangeCalibration, fit_range, load_range, save_range
 from gaze_features import extract_features, eye_apertures
 from windows_control import desktop_controls
 from live_test import load_model
@@ -49,20 +50,24 @@ def run(camera):
         dashboard = Dashboard(pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN))
         clock = pygame.time.Clock()
         with vision.FaceLandmarker.create_from_options(options) as detector:
-            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision)
+            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision, camera)
     finally:
         cap.release()
         pygame.quit()
 
 
-def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision):
+def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision, camera):
     baseline = blink = calibration = smooth = last_open = None
     samples = []
     click_count = 0
     cursor_enabled = False
     precision = False
     fixation = FixationFilter()
-    speed = 0.5
+    bounds = load_range(camera)
+    range_setup = None
+    range_message = "F6  Calibrate screen"
+    freeze_until = 0
+    speed = 0.35
     dragging_speed = False
     last_motion = None
     fullscreen = True
@@ -74,13 +79,29 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
         toggle_cursor, toggle_blink, toggle_precision = shortcuts()
         for event in pygame.event.get():
             key = event.key if event.type == pygame.KEYDOWN else None
-            if event.type == pygame.QUIT or key == pygame.K_ESCAPE:
+            if event.type == pygame.QUIT:
                 return
-            if event.type == pygame.WINDOWMINIMIZED:
-                minimized = True
-                dragging_speed = False
-            elif event.type == pygame.WINDOWRESTORED:
-                minimized = False
+            if range_setup is not None:
+                if key == pygame.K_ESCAPE:
+                    range_setup = None
+                    range_message = "Screen setup canceled"
+                continue
+            if key == pygame.K_ESCAPE:
+                return
+            if key == pygame.K_F6 or (
+                blink is None and event.type == pygame.MOUSEBUTTONDOWN
+                and event.button == 1 and dashboard.range_button.collidepoint(event.pos)
+            ):
+                range_setup = RangeCalibration(time.monotonic())
+                cursor_enabled = precision = False
+                blink = calibration = None
+                toggle_cursor = toggle_blink = False
+                fixation.reset()
+                reset_precision()
+                if not fullscreen:
+                    dashboard.screen = pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN)
+                    fullscreen = True
+                continue
             if key == pygame.K_F11:
                 fullscreen = not fullscreen
                 flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else 0)
@@ -118,7 +139,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             )):
                 toggle_blink = True
 
-        if toggle_cursor and move_to is not None:
+        if range_setup is None and toggle_cursor and move_to is not None:
             cursor_enabled = not cursor_enabled
             last_motion = None
             precision = False
@@ -128,7 +149,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             precision = not precision
             reset_precision()
             last_motion = None
-        if calibration is None and toggle_blink and baseline is not None:
+        if range_setup is None and calibration is None and toggle_blink and baseline is not None:
             blink = BlinkDetector(baseline) if blink is None else None
             message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
 
@@ -170,15 +191,18 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 message = ("Windows blocked the click.", "Blink clicking is off.")
             else:
                 click_count += 1
+                freeze_until = now + .25
 
         eyes_open = apertures is not None and (
             baseline is None or bool(np.all(apertures > baseline * 0.65))
         )
+        valid_point = None
         if features is not None and eyes_open:
             with torch.inference_mode():
                 inputs = torch.from_numpy(((features - mean) / scale).astype(np.float32))[None]
                 point = model(inputs).numpy()[0]
             if np.isfinite(point).all():
+                valid_point = point.copy()
                 if smooth is None or now - last_open > 0.3:
                     smooth = point
                 else:
@@ -186,22 +210,41 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                     smooth += (1 - math.exp(-(now - last_open) / tau)) * (point - smooth)
                 last_open = now
                 # Keep the pointer still while blinking, including the click frame.
-                target = fixation.update(point, now, precision) if cursor_enabled and calibration is None else None
+                target = fixation.update(point, now, precision) if cursor_enabled and calibration is None and now >= freeze_until else None
                 if target is not None and not clicked and not dragging_speed:
                     dt = 1 / 30 if last_motion is None else min(now - last_motion, 0.07)
                     last_motion = now
-                    response = 1 - math.exp(-dt / (0.38 * (0.07 / 0.38) ** speed))
-                    if not move_to(target, response, precision):
+                    response = 1 - math.exp(-dt / (0.50 * (0.12 / 0.50) ** speed))
+                    if not move_to(target, response, precision, bounds):
                         cursor_enabled = False
                         message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
             smooth = None
 
+        if range_setup is not None:
+            setup = range_setup.observe(valid_point, now)
+            if setup == "running":
+                if not minimized:
+                    dashboard.draw_range(len(range_setup.points), now - range_setup.started, valid_point is not None)
+                clock.tick(30)
+                continue
+            replacement = fit_range(range_setup.points) if setup == "done" else None
+            if replacement is not None:
+                bounds = replacement
+                try:
+                    save_range(camera, bounds)
+                    range_message = "Screen calibrated  [F6]"
+                except OSError:
+                    range_message = "Calibrated for this session"
+            else:
+                range_message = "Setup incomplete  [F6 to retry]"
+            range_setup = None
+
         face_status = "Eyes detected" if apertures is not None else "Looking for eyes" if face else "No face detected" if ok else "No camera frame"
         preview = rgb if calibration is not None or apertures is None else None
         if not minimized:
             dashboard.draw(apertures is not None, smooth, baseline, progress, blink is not None,
-                           message, click_count, click is not None, preview, cursor_enabled, face_status, speed, precision)
+                           message, click_count, click is not None, preview, cursor_enabled, face_status, speed, precision, range_message)
         clock.tick(30)
 
 

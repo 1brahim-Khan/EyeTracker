@@ -21,28 +21,33 @@ class FixationFilter:
             self.reset()
         self.last_sample = now
         self.samples.append((now, point.copy()))
-        while now - self.samples[0][0] > 0.16:
+        while now - self.samples[0][0] > 0.24:
             self.samples.popleft()
         if len(self.samples) < 3:
             return self.anchor
 
         center = np.median([sample for _, sample in self.samples], axis=0)
+        deviations = np.linalg.norm(np.asarray([sample for _, sample in self.samples]) - center, axis=1)
+        if np.median(deviations) > (0.025 if precision else 0.045):
+            self.departed_at = None
+            self.direction = None
+            return self.anchor
         if self.anchor is None:
             self.anchor = center
             return self.anchor
 
         delta = center - self.anchor
         distance = np.linalg.norm(delta)
-        if distance < (0.019 if precision else 0.033):
+        if distance < (0.021 if precision else 0.044):
             self.departed_at = None
             self.direction = None
             return self.anchor
 
         direction = delta / distance
-        if self.direction is None or np.dot(direction, self.direction) < 0.75:
+        if self.direction is None or np.dot(direction, self.direction) < 0.85:
             self.direction = direction
             self.departed_at = now
-        elif now - self.departed_at >= (0.06 if distance >= 0.085 else 0.16):
+        elif now - self.departed_at >= (0.12 if distance >= 0.095 else 0.22):
             self.anchor = center
             self.departed_at = None
             self.direction = None

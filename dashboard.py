@@ -4,6 +4,8 @@ import cv2
 import numpy as np
 import pygame
 
+from gaze_range import TARGETS
+
 SIZE = (1000, 620)
 INK = "#1B1930"
 MUTED = "#625F75"
@@ -23,6 +25,7 @@ class Dashboard:
             "code": pygame.font.SysFont("consolas", 14, bold=True),
         }
         self.plane = pygame.Rect(48, 201, 536, 322)
+        self.range_button = pygame.Rect(342, 151, 241, 32)
         self.takeover = pygame.Rect(648, 235, 304, 44)
         self.speed_slider = pygame.Rect(656, 310, 288, 25)
         self.calibrate = pygame.Rect(648, 482, 148, 42)
@@ -96,7 +99,8 @@ class Dashboard:
         self.screen.set_clip(clip)
 
     def draw(self, tracked, point, baseline, progress, armed, message, click_count, supported,
-             camera_preview, cursor_enabled, face_status, speed, precision=False):
+             camera_preview, cursor_enabled, face_status, speed, precision=False,
+             range_message="F6  Calibrate screen"):
         self.screen.fill("#F5F3FA")
         self.panel((32, 36, 52, 52), color="#EAE2FF", border="#EAE2FF", radius=14)
         pygame.draw.ellipse(self.screen, ACCENT, (43, 54, 30, 16), 2)
@@ -116,6 +120,7 @@ class Dashboard:
                        else "Estimated gaze on the primary display")
         self.text(description, (48, 172), color=MUTED)
         self.draw_preview(camera_preview, point)
+        self.button(self.range_button, range_message, not armed)
 
         self.panel((632, 124, 336, 232))
         self.text("Cursor control", (648, 141), "heading")
@@ -159,4 +164,21 @@ class Dashboard:
             x = self.keycap(key, x, 575) + 8
             self.text(label, (x, 576), color=MUTED)
             x += self.fonts["body"].size(label)[0] + 24
+        pygame.display.flip()
+
+
+    def draw_range(self, stage, elapsed, tracked):
+        self.screen.fill("#171329")
+        x, y = TARGETS[stage]
+        point = (round(x * (SIZE[0] - 1)), round(y * (SIZE[1] - 1)))
+        color = "#C6B5FF" if tracked else "#FFBE8B"
+        pygame.draw.circle(self.screen, color, point, 16, 2)
+        pygame.draw.circle(self.screen, color, point, 5)
+        pygame.draw.arc(self.screen, color, pygame.Rect(point[0]-23, point[1]-23, 46, 46),
+                        0, max(.01, min(elapsed / 1.5, 1)) * 6.283, 2)
+        self.text(f"Screen calibration  ·  {stage + 1} of {len(TARGETS)}", (358, 83), "heading", WHITE)
+        self.text("Keep your gaze on the dot until it moves.", (356, 120), color=WHITE)
+        if not tracked:
+            self.text("Waiting for your eyes", (423, 151), color=color)
+        self.text("Esc  Cancel", (457, 552), "small", WHITE)
         pygame.display.flip()
