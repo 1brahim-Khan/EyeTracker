@@ -276,7 +276,7 @@ def track(frames, detector, model, mean, scale, click, dashboard, clock, shortcu
                     dt = 1 / 30 if last_motion is None else min(now - last_motion, 0.07)
                     last_motion = now
                     response = 1 - math.exp(-dt / (0.50 * (0.12 / 0.50) ** speed))
-                    if not move_to(target, response, precision, bounds):
+                    if not move_to(target, response, precision, bounds, dt, speed):
                         cursor_enabled = False
                         message = ("Windows blocked pointer movement.", "Press F8 to retry.")
         elif last_open is not None and now - last_open > 0.3:
