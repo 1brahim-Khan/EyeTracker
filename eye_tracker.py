@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import sys
 import time
+from threading import Event, Thread
 
 import cv2
 import mediapipe as mp
@@ -15,7 +16,7 @@ import pygame
 import torch
 
 from blink_click import BlinkDetector, make_left_click
-from dashboard import Dashboard, SIZE
+from dashboard import Dashboard
 from fixation import FixationFilter
 from gaze_range import RangeCalibration, fit_range, load_range, save_range
 from gaze_features import extract_features, eye_apertures
@@ -25,7 +26,40 @@ from live_test import load_model
 ROOT = Path(__file__).resolve().parent
 
 
-def run(camera):
+class WebcamFrames:
+    def __init__(self, capture):
+        self.capture = capture
+        self.latest = (0, False, None)
+        self.stop = Event()
+        self.thread = Thread(target=self.read_frames, daemon=True)
+        self.thread.start()
+
+    def read_frames(self):
+        sequence = 0
+        try:
+            while not self.stop.is_set():
+                ok, frame = self.capture.read()
+                sequence += 1
+                self.latest = (sequence, ok, frame)
+                if not ok:
+                    self.stop.wait(.05)
+        finally:
+            self.capture.release()
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(timeout=.3)
+
+
+def open_display(fullscreen):
+    if fullscreen:
+        return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    desktop_width, desktop_height = pygame.display.get_desktop_sizes()[0]
+    return pygame.display.set_mode((round(desktop_width * .85), round(desktop_height * .85)),
+                                   pygame.RESIZABLE)
+
+
+def run(camera, windowed=False):
     model, mean, scale = load_model()
     torch.set_num_threads(1)
     options = vision.FaceLandmarkerOptions(
@@ -40,6 +74,7 @@ def run(camera):
     if not cap.isOpened() and backend != cv2.CAP_ANY:
         cap.release()
         cap = cv2.VideoCapture(camera)
+    frames = None
     try:
         if not cap.isOpened():
             raise RuntimeError("Webcam unavailable. Close other camera apps or try --camera 1.")
@@ -47,16 +82,34 @@ def run(camera):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         pygame.init()
         pygame.display.set_caption("EyeTracker")
-        dashboard = Dashboard(pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN))
+        fullscreen = not windowed
+        try:
+            screen = open_display(fullscreen)
+        except pygame.error:
+            if not fullscreen:
+                raise
+            fullscreen = False
+            screen = open_display(False)
+        dashboard = Dashboard(screen)
+        dashboard.draw(False, None, None, None, False, ("Starting the camera...",),
+                       0, click is not None, None, False, "Starting camera", .35)
+        frames = WebcamFrames(cap)
         clock = pygame.time.Clock()
         with vision.FaceLandmarker.create_from_options(options) as detector:
-            track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision, camera)
+            track(frames, detector, model, mean, scale, click, dashboard, clock,
+                  shortcuts, move_to, reset_precision, camera, fullscreen)
     finally:
-        cap.release()
+        if frames is None:
+            cap.release()
+        else:
+            frames.close()
         pygame.quit()
 
 
-def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts, move_to, reset_precision, camera):
+def track(frames, detector, model, mean, scale, click, dashboard, clock, shortcuts,
+          move_to, reset_precision, camera, fullscreen):
+    last_sequence = 0
+    last_frame_at = time.monotonic()
     baseline = blink = calibration = smooth = last_open = None
     samples = []
     click_count = 0
@@ -70,7 +123,6 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
     speed = 0.35
     dragging_speed = False
     last_motion = None
-    fullscreen = True
     minimized = False
     first_sample = None
     message = ("Calibrate once to set your", "open-eye baseline.") if click else ("Blink click requires Windows.",)
@@ -90,7 +142,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 return
             if key == pygame.K_F6 or (
                 blink is None and event.type == pygame.MOUSEBUTTONDOWN
-                and event.button == 1 and dashboard.range_button.collidepoint(event.pos)
+                and event.button == 1 and dashboard.range_button.collidepoint(dashboard.pointer(event.pos))
             ):
                 range_setup = RangeCalibration(time.monotonic())
                 cursor_enabled = precision = False
@@ -98,20 +150,20 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 toggle_cursor = toggle_blink = False
                 fixation.reset()
                 reset_precision()
-                if not fullscreen:
-                    dashboard.screen = pygame.display.set_mode(SIZE, pygame.SCALED | pygame.FULLSCREEN)
-                    fullscreen = True
                 continue
             if key == pygame.K_F11:
                 fullscreen = not fullscreen
-                flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else 0)
-                dashboard.screen = pygame.display.set_mode(SIZE, flags)
+                try:
+                    dashboard.window = open_display(fullscreen)
+                except pygame.error:
+                    fullscreen = False
+                    dashboard.window = open_display(False)
             if key == pygame.K_TAB:
                 if fullscreen:
-                    dashboard.screen = pygame.display.set_mode(SIZE, pygame.SCALED)
+                    dashboard.window = open_display(False)
                     fullscreen = False
                 minimized = pygame.display.iconify()
-            button = event.pos if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 else None
+            button = dashboard.pointer(event.pos) if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 else None
             # A click emitted by this app must not activate its own controls.
             if blink is not None:
                 button = None
@@ -123,7 +175,7 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
                 dragging_speed = False
             if dragging_speed and event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION):
                 slider = dashboard.speed_slider
-                speed = min(1.0, max(0.0, (event.pos[0] - slider.left) / slider.width))
+                speed = min(1.0, max(0.0, (dashboard.pointer(event.pos)[0] - slider.left) / slider.width))
             if key in (pygame.K_MINUS, pygame.K_EQUALS):
                 speed = min(1.0, max(0.0, speed + (0.05 if key == pygame.K_EQUALS else -0.05)))
             if click and calibration is None and (key == pygame.K_c or (
@@ -153,7 +205,16 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
             blink = BlinkDetector(baseline) if blink is None else None
             message = ("Hold both eyes closed briefly,", "then reopen to click.") if blink else ("Blink clicking is off.",)
 
-        ok, frame = cap.read()
+        sequence, ok, frame = frames.latest
+        now = time.monotonic()
+        if sequence != last_sequence:
+            last_sequence = sequence
+            last_frame_at = now
+        elif now - last_frame_at < .25:
+            clock.tick(30)
+            continue
+        else:
+            ok = False
         features = apertures = rgb = None
         face = False
         if ok:
@@ -251,8 +312,9 @@ def track(cap, detector, model, mean, scale, click, dashboard, clock, shortcuts,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Webcam index (default: 0)")
+    parser.add_argument("--windowed", action="store_true", help="Start in a regular Windows window")
     args = parser.parse_args()
     try:
-        run(args.camera)
+        run(args.camera, args.windowed)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"EyeTracker: {error}\n")

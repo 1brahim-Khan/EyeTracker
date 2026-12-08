@@ -16,7 +16,8 @@ WHITE = "#FFFFFF"
 
 class Dashboard:
     def __init__(self, screen):
-        self.screen = screen
+        self.window = screen
+        self.screen = pygame.Surface(SIZE).convert(screen)
         self.fonts = {
             "title": pygame.font.SysFont("segoeui", 36, bold=True),
             "heading": pygame.font.SysFont("segoeui", 23, bold=True),
@@ -35,6 +36,25 @@ class Dashboard:
         for y in range(18, self.plane.height - 17, 17):
             for x in range(18, self.plane.width - 17, 17):
                 pygame.draw.circle(self.gaze_background, "#77709B", (x, y), 1)
+
+    def viewport(self):
+        width, height = self.window.get_size()
+        scale = min(width / SIZE[0], height / SIZE[1])
+        view = pygame.Rect(0, 0, max(1, round(SIZE[0] * scale)), max(1, round(SIZE[1] * scale)))
+        view.center = (width // 2, height // 2)
+        return view
+
+    def pointer(self, position):
+        view = self.viewport()
+        return ((position[0] - view.x) * SIZE[0] / view.width,
+                (position[1] - view.y) * SIZE[1] / view.height)
+
+    def present(self):
+        view = self.viewport()
+        self.window.fill("#171329")
+        content = self.screen if view.size == SIZE else pygame.transform.smoothscale(self.screen, view.size)
+        self.window.blit(content, view)
+        pygame.display.flip()
 
     def make_prism_background(self):
         # Cache the grain and colored light field outside the tracking loop.
@@ -66,7 +86,7 @@ class Dashboard:
         return rect.right
 
     def button(self, rect, label, enabled, primary=False):
-        hovered = enabled and rect.collidepoint(pygame.mouse.get_pos())
+        hovered = enabled and rect.collidepoint(self.pointer(pygame.mouse.get_pos()))
         if enabled and primary:
             color = "#492ABD" if hovered else ACCENT
             ink = WHITE
@@ -164,7 +184,7 @@ class Dashboard:
             x = self.keycap(key, x, 575) + 8
             self.text(label, (x, 576), color=MUTED)
             x += self.fonts["body"].size(label)[0] + 24
-        pygame.display.flip()
+        self.present()
 
 
     def draw_range(self, stage, elapsed, tracked):
@@ -181,4 +201,4 @@ class Dashboard:
         if not tracked:
             self.text("Waiting for your eyes", (423, 151), color=color)
         self.text("Esc  Cancel", (457, 552), "small", WHITE)
-        pygame.display.flip()
+        self.present()

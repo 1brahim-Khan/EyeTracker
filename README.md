@@ -15,7 +15,7 @@ py -3.12 -m venv .venv
 ```
 
 
-Both model files are included. If the default webcam fails, close other camera apps, check Windows camera permissions, or add `--camera 1` to the command.
+Both model files are included. If the default webcam fails, close other camera apps, check Windows camera permissions, or add `--camera 1` to the command. If full-screen display is blank, start with `--windowed`.
 
 ## Full-screen and background controls
 
